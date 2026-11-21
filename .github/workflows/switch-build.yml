@@ -1,9 +1,11 @@
 name: Switch build
 
-# Manual only: the build needs the whole devkitPro toolchain and a host Meson tree,
-# so it is run on demand rather than on every push. Not yet verified on GitHub runners.
+# Manual NRO build only; releases and additional content artifacts are not published.
 on:
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   nro:
@@ -11,21 +13,53 @@ jobs:
     container: devkitpro/devkita64:latest
     steps:
       - uses: actions/checkout@v4
-      - name: Install build tools
+        with:
+          fetch-depth: 0
+      - name: Trust the checkout for version metadata
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - name: Install host build tools
         run: |
+          set -eu
           apt-get update
-          apt-get install -y --no-install-recommends meson ninja-build python3 g++ pkg-config libwayland-dev wayland-protocols libx11-dev libxext-dev
-          dkp-pacman -Syu --noconfirm
-          dkp-pacman -S --noconfirm switch-mesa switch-sdl2 switch-openal-soft
+          apt-get install -y --no-install-recommends \
+            ninja-build python3 python3-venv g++ pkg-config cmake libtool \
+            libwayland-dev wayland-protocols libx11-dev libxext-dev \
+            libgl1-mesa-dev libglu1-mesa-dev libegl1-mesa-dev libgles2-mesa-dev \
+            libxrandr-dev libxi-dev libxcursor-dev libxinerama-dev libxss-dev \
+            libxfixes-dev libxkbcommon-dev libasound2-dev libpulse-dev \
+            libudev-dev libdbus-1-dev libdrm-dev libgbm-dev libopenal-dev \
+            libogg-dev libvorbis-dev libcurl4-openssl-dev zlib1g-dev \
+            libjpeg-dev libpng-dev libsdl2-dev libpipewire-0.3-dev libdecor-0-dev \
+            libibus-1.0-dev libsndio-dev libusb-1.0-0-dev libxtst-dev \
+            libxxf86vm-dev libjack-dev libsamplerate0-dev
+          python3 -m venv "$RUNNER_TEMP/openq4-build-tools"
+          "$RUNNER_TEMP/openq4-build-tools/bin/python" -m pip install 'meson==1.6.1'
+          echo "$RUNNER_TEMP/openq4-build-tools/bin" >> "$GITHUB_PATH"
+      - name: Install Switch dependencies
+        run: |
+          set -eu
+          attempt=1
+          until dkp-pacman -Syu --noconfirm && \
+                dkp-pacman -S --needed --noconfirm switch-mesa switch-sdl2 switch-openal-soft; do
+            if [ "$attempt" -ge 6 ]; then
+              echo "devkitPro dependencies failed after $attempt attempts" >&2
+              exit 1
+            fi
+            echo "Retrying devkitPro dependencies ($attempt/6)"
+            attempt=$((attempt + 1))
+            sleep 30
+          done
+          dkp-pacman -Q switch-mesa switch-sdl2 switch-openal-soft
       - name: Configure host tree
         run: |
           meson setup build-host --buildtype release
           ninja -C build-host
       - name: Generate and build the NRO
         run: |
-          python3 tools/switch/gen_ninja.py --host-build build-host --out build-switch
+          python3 tools/switch/gen_ninja.py --host-build build-host --out build-switch --source-root "$GITHUB_WORKSPACE"
           ninja -C build-switch
       - uses: actions/upload-artifact@v4
         with:
           name: openQ4-nro
           path: build-switch/openQ4.nro
+          if-no-files-found: error
